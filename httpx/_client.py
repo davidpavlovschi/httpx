@@ -581,14 +581,18 @@ class BaseClient:
 
         return request.stream
 
-    def _set_timeout(self, request: Request) -> None:
+    def _set_timeout(
+        self, request: Request, default: dict[str, float | None] | None = None
+    ) -> None:
         if "timeout" not in request.extensions:
-            timeout = (
-                self.timeout
-                if isinstance(self.timeout, UseClientDefault)
-                else Timeout(self.timeout)
-            )
-            request.extensions = dict(**request.extensions, timeout=timeout.as_dict())
+            if default is None:
+                timeout = (
+                    self.timeout
+                    if isinstance(self.timeout, UseClientDefault)
+                    else Timeout(self.timeout)
+                )
+                default = timeout.as_dict()
+            request.extensions = dict(**request.extensions, timeout=default)
 
 
 class Client(BaseClient):
@@ -934,11 +938,19 @@ class Client(BaseClient):
         follow_redirects: bool,
         history: list[Response],
     ) -> Response:
+        # Requests yielded by an auth flow are built by user code, and so won't
+        # usually have the client's timeout configuration applied to them.
+        # Default them to the timeout of the originating request, so that we
+        # enforce timeouts everywhere.
+        timeout = request.extensions.get("timeout")
+
         auth_flow = auth.sync_auth_flow(request)
         try:
             request = next(auth_flow)
 
             while True:
+                self._set_timeout(request, timeout)
+
                 response = self._send_handling_redirects(
                     request,
                     follow_redirects=follow_redirects,
@@ -1649,11 +1661,19 @@ class AsyncClient(BaseClient):
         follow_redirects: bool,
         history: list[Response],
     ) -> Response:
+        # Requests yielded by an auth flow are built by user code, and so won't
+        # usually have the client's timeout configuration applied to them.
+        # Default them to the timeout of the originating request, so that we
+        # enforce timeouts everywhere.
+        timeout = request.extensions.get("timeout")
+
         auth_flow = auth.async_auth_flow(request)
         try:
             request = await auth_flow.__anext__()
 
             while True:
+                self._set_timeout(request, timeout)
+
                 response = await self._send_handling_redirects(
                     request,
                     follow_redirects=follow_redirects,

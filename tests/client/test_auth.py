@@ -770,3 +770,150 @@ def test_sync_auth() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"auth": "sync-auth"}
+
+
+class SideChannelAuth(httpx.Auth):
+    """
+    An auth flow that issues an additional request, built by the auth class
+    itself rather than by the client.
+    """
+
+    def auth_flow(
+        self, request: httpx.Request
+    ) -> typing.Generator[httpx.Request, httpx.Response, None]:
+        yield httpx.Request("GET", "https://token.example.org/")
+        yield request
+
+
+class ExplicitTimeoutAuth(httpx.Auth):
+    """
+    An auth flow that sets an explicit timeout on the request it issues.
+    """
+
+    def auth_flow(
+        self, request: httpx.Request
+    ) -> typing.Generator[httpx.Request, httpx.Response, None]:
+        yield httpx.Request(
+            "GET",
+            "https://token.example.org/",
+            extensions={"timeout": {"connect": 1.0}},
+        )
+        yield request
+
+
+class RecordTimeouts:
+    def __init__(self) -> None:
+        self.timeouts: dict[str, typing.Any] = {}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.timeouts[request.url.host] = request.extensions.get("timeout")
+        return httpx.Response(200)
+
+
+def test_sync_auth_flow_requests_use_client_timeout() -> None:
+    """
+    Requests yielded by an auth flow should use the client's timeout config.
+
+    See https://github.com/encode/httpx/discussions/3679
+    """
+    app = RecordTimeouts()
+    expected = {"connect": 5.0, "read": 5.0, "write": 5.0, "pool": 5.0}
+
+    with httpx.Client(transport=httpx.MockTransport(app), timeout=5.0) as client:
+        client.get("https://example.org/", auth=SideChannelAuth())
+
+    assert app.timeouts["token.example.org"] == expected
+    assert app.timeouts["example.org"] == expected
+
+
+@pytest.mark.anyio
+async def test_async_auth_flow_requests_use_client_timeout() -> None:
+    """
+    Requests yielded by an auth flow should use the client's timeout config.
+
+    See https://github.com/encode/httpx/discussions/3679
+    """
+    app = RecordTimeouts()
+    expected = {"connect": 5.0, "read": 5.0, "write": 5.0, "pool": 5.0}
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(app), timeout=5.0
+    ) as client:
+        await client.get("https://example.org/", auth=SideChannelAuth())
+
+    assert app.timeouts["token.example.org"] == expected
+    assert app.timeouts["example.org"] == expected
+
+
+def test_sync_auth_flow_requests_use_per_request_timeout() -> None:
+    """
+    Requests yielded by an auth flow should use any per-request timeout that
+    was set on the originating request.
+    """
+    app = RecordTimeouts()
+    expected = {"connect": 1.5, "read": 1.5, "write": 1.5, "pool": 1.5}
+
+    with httpx.Client(transport=httpx.MockTransport(app), timeout=5.0) as client:
+        client.get("https://example.org/", auth=SideChannelAuth(), timeout=1.5)
+
+    assert app.timeouts["token.example.org"] == expected
+    assert app.timeouts["example.org"] == expected
+
+
+@pytest.mark.anyio
+async def test_async_auth_flow_requests_use_per_request_timeout() -> None:
+    """
+    Requests yielded by an auth flow should use any per-request timeout that
+    was set on the originating request.
+    """
+    app = RecordTimeouts()
+    expected = {"connect": 1.5, "read": 1.5, "write": 1.5, "pool": 1.5}
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(app), timeout=5.0
+    ) as client:
+        await client.get("https://example.org/", auth=SideChannelAuth(), timeout=1.5)
+
+    assert app.timeouts["token.example.org"] == expected
+    assert app.timeouts["example.org"] == expected
+
+
+def test_sync_auth_flow_requests_may_set_explicit_timeout() -> None:
+    """
+    An explicit timeout extension set by the auth flow takes precedence over
+    the timeout of the originating request.
+    """
+    app = RecordTimeouts()
+
+    with httpx.Client(transport=httpx.MockTransport(app), timeout=5.0) as client:
+        client.get("https://example.org/", auth=ExplicitTimeoutAuth())
+
+    assert app.timeouts["token.example.org"] == {"connect": 1.0}
+    assert app.timeouts["example.org"] == {
+        "connect": 5.0,
+        "read": 5.0,
+        "write": 5.0,
+        "pool": 5.0,
+    }
+
+
+@pytest.mark.anyio
+async def test_async_auth_flow_requests_may_set_explicit_timeout() -> None:
+    """
+    An explicit timeout extension set by the auth flow takes precedence over
+    the timeout of the originating request.
+    """
+    app = RecordTimeouts()
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(app), timeout=5.0
+    ) as client:
+        await client.get("https://example.org/", auth=ExplicitTimeoutAuth())
+
+    assert app.timeouts["token.example.org"] == {"connect": 1.0}
+    assert app.timeouts["example.org"] == {
+        "connect": 5.0,
+        "read": 5.0,
+        "write": 5.0,
+        "pool": 5.0,
+    }
